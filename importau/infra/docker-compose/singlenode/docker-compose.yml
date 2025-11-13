@@ -1,0 +1,42 @@
+version: '3.8'
+
+services:
+  # Banco de dados para Exchange Service
+  exchange_db:
+    image: postgres:15
+    container_name: exchange_db
+    environment:
+      POSTGRES_DB: exchange_db
+      POSTGRES_USER: exchange_user
+      POSTGRES_PASSWORD: exchange_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - exchange_data:/var/lib/postgresql/data
+    networks:
+      - importau_network
+
+  # Exchange Service (Microsserviço de Câmbio)
+  exchange_service:
+    build: 
+      context: ../../../backend/exchange-service
+      dockerfile: Dockerfile
+    container_name: exchange_service
+    environment:
+      DATABASE_URL: postgresql://exchange_user:exchange_pass@exchange_db:5432/exchange_db
+    ports:
+      - "8001:8001"
+    depends_on:
+      - exchange_db
+    volumes:
+      - ../../../csv_exports:/app/csv_exports:ro
+    networks:
+      - importau_network
+    restart: unless-stopped
+
+volumes:
+  exchange_data:
+
+networks:
+  importau_network:
+    driver: bridge
