@@ -1,0 +1,109 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  DOCKER_HUB_USERNAME: gabayarri
+  REGISTRY: docker.io
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.11'
+    
+    - name: Test Exchange Service
+      run: |
+        cd importau/backend/exchange-service
+        pip install -r requirements.txt
+        python -m pytest test_main.py -v
+    
+    - name: Set up Java
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+    
+    - name: Test Integration Tests
+      run: |
+        cd importau/testes_integracao
+        ./mvnw test
+
+  build-and-push:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Login to Docker Hub
+      uses: docker/login-action@v3
+      with:
+        username: ${{ env.DOCKER_HUB_USERNAME }}
+        password: ${{ secrets.DOCKER_HUB_TOKEN }}
+    
+    - name: Build and push Exchange Service
+      uses: docker/build-push-action@v5
+      with:
+        context: ./importau/backend/exchange-service
+        push: true
+        tags: |
+          ${{ env.DOCKER_HUB_USERNAME }}/openfinance-exchange-service:latest
+          ${{ env.DOCKER_HUB_USERNAME }}/openfinance-exchange-service:${{ github.sha }}
+    
+    - name: Build and push SAGA Producer
+      uses: docker/build-push-action@v5
+      with:
+        context: ./importau/testes_integracao/saga-producer
+        push: true
+        tags: |
+          ${{ env.DOCKER_HUB_USERNAME }}/openfinance-saga-producer:latest
+          ${{ env.DOCKER_HUB_USERNAME }}/openfinance-saga-producer:${{ github.sha }}
+    
+    - name: Build and push Integration Tests
+      uses: docker/build-push-action@v5
+      with:
+        context: ./importau/testes_integracao
+        push: true
+        tags: |
+          ${{ env.DOCKER_HUB_USERNAME }}/openfinance-integration-tests:latest
+          ${{ env.DOCKER_HUB_USERNAME }}/openfinance-integration-tests:${{ github.sha }}
+
+  deploy-test:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Test deployment
+      run: |
+        echo "DOCKER_HUB_USERNAME=${{ env.DOCKER_HUB_USERNAME }}" > .env
+        docker-compose -f docker-compose.hub.yml up -d --wait
+        
+        # Wait for services to be ready
+        sleep 30
+        
+        # Test Exchange Service
+        curl -f http://localhost:8001/status || exit 1
+        
+        # Test SAGA Producer
+        curl -f http://localhost:5001/health || exit 1
+        
+        echo "✅ All services are healthy!"
+        
+        docker-compose -f docker-compose.hub.yml down
